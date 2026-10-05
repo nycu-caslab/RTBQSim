@@ -192,8 +192,8 @@ extern "C" __global__ void __raygen__rg()
             return;
         }
         float3 origin = make_float3(-1.0f,
-                                    static_cast<float>(col) + 0.5f,
-                                    0.5f);
+                                    static_cast<float>(col),
+                                    0.0f);
         float3 direction = make_float3(1.0f, 0.0f, 0.0f);
         trace(params.handle,
               origin,
@@ -212,8 +212,8 @@ extern "C" __global__ void __raygen__rg()
         return;
     }
     float3 origin = make_float3(-1.0f,
-                                static_cast<float>(col) + 0.5f,
-                                0.5f);
+                                static_cast<float>(col),
+                                0.0f);
     float3 direction = make_float3(1.0f, 0.0f, 0.0f);
 
     trace(params.handle,

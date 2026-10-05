@@ -305,10 +305,10 @@ bool gateHasOneRayPerRow(const qc::GatePrimitive& gate) {
 
 // Map COO (row,col) points to one triangle (3 vertices) per NNZ for the OptiX BVH tree.
 // NOTE:
-// Rays travel along +x with fixed y = col + 0.5 and fixed z = 0.5.
+// Rays travel along +x with fixed y = col and fixed z = 0.
 // To guarantee robust hits, each primitive triangle is placed on the plane
-// x = col + 0.5 (not coplanar with ray direction) and its (y,z) footprint
-// contains (row + 0.5, 0.5).
+// x = col (not coplanar with ray direction) and its (y,z) footprint
+// contains (row, 0).
 __global__ void coo_to_triangle_vertices_kernel(const int* rows,
                                                 const int* cols,
                                                 float3* out_vertices,
@@ -322,9 +322,9 @@ __global__ void coo_to_triangle_vertices_kernel(const int* rows,
   const float c = static_cast<float>(col);
   const float r = static_cast<float>(row);
   const int base = tid * 3;
-  out_vertices[base + 0] = make_float3(c + 0.5f, r + 0.1f, 0.1f);
-  out_vertices[base + 1] = make_float3(c + 0.5f, r + 0.9f, 0.1f);
-  out_vertices[base + 2] = make_float3(c + 0.5f, r + 0.5f, 0.9f);
+  out_vertices[base + 0] = make_float3(c, r - 0.4f, -0.4f);
+  out_vertices[base + 1] = make_float3(c, r + 0.4f, -0.4f);
+  out_vertices[base + 2] = make_float3(c, r, 0.4f);
 }
 
 __global__ void coo_to_sphere_kernel(const int* rows,
@@ -338,10 +338,10 @@ __global__ void coo_to_sphere_kernel(const int* rows,
   }
   const int row = rows[tid];
   const int col = cols[tid];
-  out_points[tid] = make_float3(static_cast<float>(col) + 0.5f,
-                                static_cast<float>(row) + 0.5f,
-                                0.5f);
-  out_radius[tid] = 0.5f;
+  out_points[tid] = make_float3(static_cast<float>(col),
+                                static_cast<float>(row),
+                                0.0f);
+  out_radius[tid] = 0.2f;
 }
 
 // Materialize one gate into COO rows/cols/values (2 entries per row for 1-qubit gates).
