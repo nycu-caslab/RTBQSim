@@ -37,7 +37,7 @@ public:
     int _nSvSize,
     int _batchSize,
     std::vector<qpp::QCircuit::double2 *> _mat_vec,
-    std::vector<int> _ctrl_vec,
+    std::vector<std::vector<int>> _ctrl_vec,
     std::vector<std::vector<int>> _target_vec,
     int _n_batch
   );
@@ -46,7 +46,7 @@ public:
     int _nSvSize,
     int _batchSize,
     std::vector<cuDoubleComplex *> _mat_vec,
-    std::vector<int> _ctrl_vec,
+    std::vector<std::vector<int>> _ctrl_vec,
     std::vector<std::vector<int>> _target_vec,
     int _n_batch
   );
@@ -97,7 +97,7 @@ CuQBatch::CuQBatch(
   int _nSvSize,
   int _batchSize,
   std::vector<qpp::QCircuit::double2 *> _mat_vec,
-  std::vector<int> _ctrl_vec,
+  std::vector<std::vector<int>> _ctrl_vec,
   std::vector<std::vector<int>> _target_vec,
   int _n_batch
 ) : Base(_n_qubit, _nSvSize, _batchSize, _mat_vec, _ctrl_vec, _target_vec, _n_batch)
@@ -108,7 +108,7 @@ CuQBatch::CuQBatch(
   int _nSvSize,
   int _batchSize,
   std::vector<cuDoubleComplex *> _mat_vec,
-  std::vector<int> _ctrl_vec,
+  std::vector<std::vector<int>> _ctrl_vec,
   std::vector<std::vector<int>> _target_vec,
   int _n_batch
 ) : Base(_n_qubit, _nSvSize, _batchSize, _mat_vec, _ctrl_vec, _target_vec, _n_batch)
@@ -141,7 +141,9 @@ void CuQBatch::BatchSim() {
       for (int tar_id = 0; tar_id < target_vec[gid].size(); tar_id++) {
         targets[tar_id] = target_vec[gid][tar_id];
       }
-      int controls[] = {ctrl_vec[gid]};
+      // controls of this gate (empty for an uncontrolled gate; several for e.g. ccx)
+      const int nControls = static_cast<int>(ctrl_vec[gid].size());
+      const int* controls = nControls > 0 ? ctrl_vec[gid].data() : nullptr;
       custatevecApplyMatrixBatchedGetWorkspaceSize(
         handle, 
         CUDA_C_64F, 
@@ -156,7 +158,7 @@ void CuQBatch::BatchSim() {
         adjoint, 
         1,
         target_vec[gid].size(), // nTargets, 
-        controls[0] != -1? 1 : 0, // nControls,
+        nControls, // nControls,
         CUSTATEVEC_COMPUTE_64F, 
         &extraWorkspaceSizeInBytes
       );
@@ -184,7 +186,7 @@ void CuQBatch::BatchSim() {
         target_vec[gid].size(), // nTargets, 
         controls,
         nullptr, 
-        controls[0] != -1? 1 : 0, // nControls, 
+        nControls, // nControls, 
         CUSTATEVEC_COMPUTE_64F,
         extraWorkspace, 
         extraWorkspaceSizeInBytes

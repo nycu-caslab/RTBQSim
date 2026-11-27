@@ -649,20 +649,6 @@ public:
 	        reported_stage1_ms = 0.0;
 	        reported_stage2_ms = 0.0;
 
-        auto envFlag = [](const char* name) {
-          const char* value = std::getenv(name);
-          if (!value) {
-            return false;
-          }
-          if (std::strcmp(value, "1") == 0) {
-            return true;
-          }
-          if (std::strcmp(value, "true") == 0 || std::strcmp(value, "TRUE") == 0 ||
-              std::strcmp(value, "on") == 0 || std::strcmp(value, "ON") == 0) {
-            return true;
-          }
-          return false;
-        };
         auto envInt = [](const char* name, int fallback) {
           const char* value = std::getenv(name);
           if (!value) {
@@ -758,6 +744,21 @@ public:
           const auto plan_stop = std::chrono::high_resolution_clock::now();
           planning_ms =
               std::chrono::duration<double, std::milli>(plan_stop - plan_start).count();
+          const bqsim_rt::GateFusionPlanStats planner_stats = fusion_plan.stats;
+          if (planner_stats.budget_hit_blocks > 0) {
+            std::cerr << "[SPMSPM] DAG planner: DFS state budget (" << planner_stats.state_budget
+                      << ") reached in " << planner_stats.budget_hit_blocks
+                      << " block(s); used the best block found within the budget." << std::endl;
+          }
+          if (const char* plan_dump_path = std::getenv("RT_DUMP_FUSION_PLAN")) {
+            // Debug aid: dump the fusion plan (block sizes + original gate order) for A/B checks.
+            std::ofstream plan_dump(plan_dump_path, std::ios::trunc);
+            plan_dump << "blocks " << fusion_plan.block_sizes.size() << "\n";
+            for (std::size_t b : fusion_plan.block_sizes) plan_dump << b << ' ';
+            plan_dump << "\norder " << fusion_plan.ordered_indices.size() << "\n";
+            for (std::size_t i : fusion_plan.ordered_indices) plan_dump << i << ' ';
+            plan_dump << "\n";
+          }
           primitives = std::move(fusion_plan.ordered_primitives);
           const std::vector<std::size_t> planned_blocks = std::move(fusion_plan.block_sizes);
           const size_t total_gates = primitives.size();
@@ -922,9 +923,8 @@ public:
                                                      planned,
                                                      static_cast<int>(qc->getNqubits()),
                                                      nDim,
-                                                     true) &&
-                    engine->launchRTMultiply())) {
-                std::cerr << "[SPMSPM] prepareGeometryFromGates/launchRTMultiply failed; aborting SPMSPM pipeline."
+                                                     true))) {
+                std::cerr << "[SPMSPM] prepareGeometryFromGates failed; aborting SPMSPM pipeline."
                           << std::endl;
                 cleanup_spm();
                 return false;
@@ -1162,24 +1162,26 @@ public:
 	          reported_stage1_ms = stage1_total_ms;
 	          if (enable_breakdown) {
             std::cout << "  Breakdown:" << std::endl;
-            std::cout << "  - Ray Generation:            " << formatMilliseconds2(total_ray_gen_ms) << " ms" << std::endl;
-            if (primitive_generation_ms > 0.0) {
-              constexpr const char* primitive_label = "Primitive Generation:";
-              std::cout << "  - " << primitive_label;
-              const std::size_t primitive_label_len = std::strlen(primitive_label);
-              if (primitive_label_len < 25) {
-                std::cout << std::string(25 - primitive_label_len, ' ');
-              }
-              std::cout << formatMilliseconds2(primitive_generation_ms) << " ms" << std::endl;
-            }
-            std::cout << "  - BVH Build:                 " << formatMilliseconds2(total_bvh_ms) << " ms" << std::endl;
+            std::cout << "  - Gate Fusion Planning:      " << formatMilliseconds2(planning_ms) << " ms" << std::endl;
+            std::cout << "  - Ray/Primitive Generation:  "
+                      << formatMilliseconds2(total_ray_gen_ms + primitive_generation_ms) << " ms" << std::endl;
+            std::cout << "  - BVH Build:               " << formatMilliseconds2(total_bvh_ms) << " ms" << std::endl;
             std::cout << "  - bvh build update time :    " << total_bvh_update_count << " times" << std::endl;
             std::cout << "  - bvh build rebuild time :   " << total_bvh_rebuild_count << " times" << std::endl;
             std::cout << "  - bvh build skip time :      " << total_bvh_skip_count << " times" << std::endl;
             std::cout << "  - Ray Tracing Launch:        " << formatMilliseconds2(total_launch_ms + total_compact_ms) << " ms" << std::endl;
             std::cout << "  - NNZ1 Multiplication:       " << formatMilliseconds2(total_diagonal_ms) << " ms" << std::endl;
-            const double total_other_overhead_ms = total_overhead_ms + total_h2d_ms + total_cleanup_ms;
-            std::cout << "  - Other Overhead:            " << formatMilliseconds2(total_other_overhead_ms) << " ms" << std::endl;
+            // Memory Allocation and Setup = Stage 1 total minus every other listed item, so the
+            // breakdown always sums to Stage 1. It covers the former "Other Overhead" except
+            // fusion planning (buffer alloc/memset, H2D, pipeline/SBT setup, per-gate
+            // bookkeeping, cleanup, host-side bookkeeping, debug/log output) plus all time not
+            // inside any timed region (code between timers, per-block cudaFree, host glue).
+            const double memory_alloc_setup_ms =
+                stage1_total_ms -
+                (total_ray_gen_ms + primitive_generation_ms + total_bvh_ms +
+                 total_launch_ms + total_compact_ms + total_diagonal_ms +
+                 planning_ms + total_ell_convert_ms);
+            std::cout << "  - Memory Allocation and Setup: " << formatMilliseconds2(memory_alloc_setup_ms) << " ms" << std::endl;
             std::cout << "  - ELL Conversion:            " << formatMilliseconds2(total_ell_convert_ms) << " ms" << std::endl;
           }
         } else {

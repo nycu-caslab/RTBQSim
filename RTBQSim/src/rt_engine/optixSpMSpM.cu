@@ -31,13 +31,9 @@
 #include <cuComplex.h>
 #include <cstdint>
 #include "optixSpMSpM.h"
-// #include <cuda/helpers.h>
 
 #include <sutil/vec_math.h>
 #include <nvtx3/nvToolsExt.h>
-// #include <stdgpu/unordered_map.cuh>
-// #include <stdgpu/iterator.h>        // device_begin, device_end
-// #include <cuco/static_map.cuh>
 
 extern "C" {
 __constant__ Params params;
@@ -110,23 +106,6 @@ static __forceinline__ __device__ void atomicAddComplex(bqsim_rt::Complex* addr,
     atomicAdd(&(addr->y), v.y);
 }
 
-// static "C"  void checkSphere()
-// { (is false)
-//     {
-//         return false;
-//     }
-    
-//     return true;
-    
-// }
-
-#if defined(NOTHING)
-extern "C" __global__ void __raygen__rg()
-{
-    int dx = 1;
-    // printf("NOTHING%d\n", dx);
-}
-#else
 extern "C" __global__ void __raygen__rg()
 {
     const uint3 idx = optixGetLaunchIndex();
@@ -224,24 +203,13 @@ extern "C" __global__ void __raygen__rg()
           ray_idx,
           static_cast<unsigned int>(row));
 }
-#endif
 
 
 
 extern "C" __global__ void __miss__ms()
 {
-    // MissData* rt_data  = reinterpret_cast<MissData*>( optixGetSbtDataPointer() );
-    // float3    payload = getPayload();
-    // setPayload( make_float3( rt_data->r, rt_data->g, rt_data->b ) );
 }
 
-
-#if defined(NOTHING)
-extern "C" __global__ void __anyhit__ch()
-{
-    int idx = 1;
-}
-#else
 extern "C" __global__ void __anyhit__ch()
 {
     const unsigned int payload0 = optixGetPayload_0();
@@ -314,24 +282,5 @@ extern "C" __global__ void __anyhit__ch()
         optixIgnoreIntersection();
         return;
     } // not optimized
-    // CSV formatted printf
-    // Format: ray_idx.x,ray_idx.y,ray_idx.z,
-    //         payload.x,payload.y,payload.z,
-    //         sphere_idx,sphere.x,sphere.y,sphere.z,
-    //         sphereData,resultFloat,
-    // Meaning: ray_idx, 0, 0, 
-    //         mat_1_x (result_row), mat_1_y, mat_1_value,
-    //         sphere_idx, mat_2_x, mat_2_y (result_col), 0,
-    //         mat_2_value, mat_1 val * mat_2 val
-    // printf("%d,%d,%d,%.0f,%.0f,%.3f,%d,%.3f,%.3f,%.3f,%.3f,%.3f\n",
-    //            (int)ray_idx.x, (int)ray_idx.y, (int)ray_idx.z, 
-    //            payload.x, payload.y, payload.z, 
-    //            (int)sphere_idx, sphere.x, sphere.y, sphere.z, 
-    //            sphereData, resultFloat);
-
-    // printf("%d\n", (int)ray_idx.x );
-    // printf("%.3f\n", payload.z * sphereData);
-    // printf("Mat_1 [%.0f][%.0f](%.3f) * Mat_2 [%.0f][%.0f](%.3f) -> Mat_result[%.0f][%.0f](%.3f)\n", payload.x, payload.y, payload.z, sphere.x, sphere.y, sphereData, payload.x, sphere.y, resultFloat);
-    // printf("Current Result[%.0f][%.0f],(%.3f)\n", payload.x, sphere.y, hit_data->result[idx]);
 }
-#endif
+

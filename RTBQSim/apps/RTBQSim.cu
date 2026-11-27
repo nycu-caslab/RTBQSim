@@ -19,7 +19,6 @@ int main(int argc, char** argv) { // NOLINT(bugprone-exception-escape)
     options.add_options()
         ("h,help", "produce help message")
         ("pv", "save the state vector")
-        ("ps", "print simulation stats (applied gates, sim. time, and maximal size of the DD")
         ("batch_size", "number of states in a batch (integer)", cxxopts::value<int>())
         ("num_batch", "number of batches (integer)", cxxopts::value<int>())
         ("file", "simulate a quantum circuit given by file (detection by the file extension)", cxxopts::value<std::string>());

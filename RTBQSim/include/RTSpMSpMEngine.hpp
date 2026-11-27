@@ -33,7 +33,6 @@ public:
   };
 
   struct Stats {
-    double dd_ms = 0.0;
     double geom_ms = 0.0;
     double gas_ms = 0.0;
     double launch_ms = 0.0;
@@ -42,10 +41,7 @@ public:
     double compact_ms = 0.0;
     double overhead_ms = 0.0;
     double cleanup_ms = 0.0;
-    double ell_ms = 0.0;
     double h2d_ms = 0.0;
-    double compute_ms = 0.0;
-    double d2h_ms = 0.0;
     std::size_t bvh_rebuild_count = 0;
     std::size_t bvh_update_count = 0;
     std::size_t bvh_skip_count = 0;
@@ -64,7 +60,6 @@ public:
                                 int num_qubits,
                                 std::size_t nDim,
                                 bool force_full = false);
-  bool launchRTMultiply();
   bool collectResultToELL(bqsim_rt::Complex* values,
                           int* indices,
                           int num_non_zeros,
@@ -76,7 +71,6 @@ public:
   void resetStats();
   void warmup();
   void setDebugContext(const std::string& circuit_name, std::size_t block_start_gate);
-  [[nodiscard]] const char* primitiveTypeName() const;
 
 private:
   struct Impl;

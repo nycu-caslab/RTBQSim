@@ -651,7 +651,6 @@ struct RTSpMSpMEngine::Impl {
   size_t atomic_slot_capacity = 0;
   int atomic_row_capacity = 4;
   int max_row_nnz = 0;
-  bool precomputed_result = false;
   bool gas_allow_update = true;
   bool reuse_buffer = true;
   bool nnz1_special = false;
@@ -678,7 +677,6 @@ struct RTSpMSpMEngine::Impl {
   std::size_t gate_select_temp_storage_bytes = 0;
   std::size_t gate_workspace_capacity = 0;
   cudaStream_t prep_stream = nullptr;
-  bool prep_stream_alias_main = false;
   cudaEvent_t gate_ready[2] = {nullptr, nullptr};
   cudaEvent_t gate_gen_start[2] = {nullptr, nullptr};
   cudaEvent_t gate_gen_stop[2] = {nullptr, nullptr};
@@ -697,6 +695,17 @@ struct RTSpMSpMEngine::Impl {
   CUdeviceptr d_gas_temp_workspace = 0;
   size_t gas_temp_workspace_capacity = 0;
   bool gas_last_update = false;
+  // Consecutive BVH refits since the last full rebuild. Repeated refits keep the
+  // original tree topology while primitives move, which can badly degrade
+  // traversal; RT_GAS_MAX_CONSECUTIVE_UPDATES caps them (-1 = unlimited).
+  int gas_consecutive_updates = 0;
+  int gas_max_consecutive_updates = -1;
+  // Set when a CX (controlled-X) or SX has been applied to the accumulated matrix
+  // since the last BVH build. These change primitive positions/order even though
+  // the primitive count is unchanged; the next BVH refresh must then rebuild.
+  bool gas_force_rebuild = false;
+  // Debug (RT_DEBUG_LAUNCH): gate kinds applied since the last BVH build.
+  int dbg_since_build_diag = 0, dbg_since_build_cx = 0, dbg_since_build_nnz1 = 0, dbg_since_build_rt = 0;
   size_t last_fused_gates = 0;
   CUdeviceptr raygen_record = 0;
   CUdeviceptr miss_record = 0;
@@ -729,22 +738,19 @@ struct RTSpMSpMEngine::Impl {
     nDim = 0;
     num_rays = 0;
     max_row_nnz = 0;
-    precomputed_result = false;
     state.primitiveCols = nullptr;
     gas_allow_update = envFlag("RT_GAS_ALLOW_UPDATE");
     if (!std::getenv("RT_GAS_ALLOW_UPDATE")) {
       gas_allow_update = true;
     }
+    gas_max_consecutive_updates = -1;
+    if (const char* max_updates_env = std::getenv("RT_GAS_MAX_CONSECUTIVE_UPDATES")) {
+      gas_max_consecutive_updates = std::atoi(max_updates_env);
+    }
     reuse_buffer = std::getenv("RT_REUSE_BUFFER")
                        ? envFlag("RT_REUSE_BUFFER")
                        : true;
-    if (std::getenv("RT_NNZ1_SPECIAL")) {
-      nnz1_special = envFlag("RT_NNZ1_SPECIAL");
-    } else if (std::getenv("RT_DIAG_VALUE_ONLY")) {
-      nnz1_special = envFlag("RT_DIAG_VALUE_ONLY");
-    } else {
-      nnz1_special = false;
-    }
+    nnz1_special = envFlag("RT_NNZ1_SPECIAL");
     require_single_anyhit_call = envFlag("REQUIRE_SINGLE_ANYHIT_CALL");
     if (!std::getenv("REQUIRE_SINGLE_ANYHIT_CALL")) {
       require_single_anyhit_call = false;
@@ -785,7 +791,6 @@ struct RTSpMSpMEngine::Impl {
     state.devicePoints = 0;
     state.deviceRadius = 0;
     num_rays = 0;
-    precomputed_result = false;
   }
 
   void cleanupGeometry() {
@@ -849,11 +854,7 @@ struct RTSpMSpMEngine::Impl {
       CUDA_CHECK(cudaFreeHost(h_gate_selected_count));
       h_gate_selected_count = nullptr;
     }
-    if (prep_stream && !prep_stream_alias_main) {
-      CUDA_CHECK(cudaStreamDestroy(prep_stream));
-    }
-    prep_stream = nullptr;
-    prep_stream_alias_main = false;
+    prep_stream = nullptr;  // alias of the main stream, destroyed with it
     for (int slot = 0; slot < 2; ++slot) {
       if (gate_ready[slot]) {
         CUDA_CHECK(cudaEventDestroy(gate_ready[slot]));
@@ -1029,10 +1030,7 @@ struct RTSpMSpMEngine::Impl {
     if (!stream) {
       CUDA_CHECK(cudaStreamCreate(&stream));
     }
-    if (!prep_stream) {
-      prep_stream = stream;
-      prep_stream_alias_main = true;
-    }
+    prep_stream = stream;  // gate generation runs on the main stream
     for (int slot = 0; slot < 2; ++slot) {
       if (!gate_ready[slot]) {
         CUDA_CHECK(cudaEventCreateWithFlags(&gate_ready[slot], cudaEventDisableTiming));
@@ -1114,6 +1112,8 @@ struct RTSpMSpMEngine::Impl {
     gas_temp_workspace_capacity = 0;
     gas_prim_count = 0;
     gas_last_update = false;
+    gas_consecutive_updates = 0;
+    gas_force_rebuild = false;
     gas_ready = false;
   }
 
@@ -1360,10 +1360,16 @@ struct RTSpMSpMEngine::Impl {
 
     const bool allow_update = gas_allow_update;
     const bool same_prim_count = (gas_prim_count == state.sphere_size);
-    bool do_update = try_update && gas_ready && allow_update && same_prim_count;
+    const bool under_update_cap = gas_max_consecutive_updates < 0 ||
+                                  gas_consecutive_updates < gas_max_consecutive_updates;
+    bool do_update = try_update && gas_ready && allow_update && same_prim_count && under_update_cap &&
+                     !gas_force_rebuild;
 
     OptixAccelBuildOptions accel_options = {};
-    accel_options.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
+    // RT_GAS_PREFER_FAST_BUILD=1: each GAS is traced by only one launch, so trade traversal quality for
+    // build speed. Default keeps PREFER_FAST_TRACE. (Refits reuse the same flags as the original build.)
+    static const bool prefer_fast_build = envFlag("RT_GAS_PREFER_FAST_BUILD");
+    accel_options.buildFlags = prefer_fast_build ? OPTIX_BUILD_FLAG_PREFER_FAST_BUILD : OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
     if (allow_update) {
       accel_options.buildFlags |= OPTIX_BUILD_FLAG_ALLOW_UPDATE;
     }
@@ -1474,6 +1480,11 @@ struct RTSpMSpMEngine::Impl {
     gas_ready = true;
     gas_prim_count = state.sphere_size;
     gas_last_update = built_with_update;
+    gas_consecutive_updates = built_with_update ? gas_consecutive_updates + 1 : 0;
+    gas_force_rebuild = false;
+    if (!built_with_update) {
+      dbg_since_build_diag = dbg_since_build_cx = dbg_since_build_nnz1 = dbg_since_build_rt = 0;
+    }
   }
 
   // Refresh SBT records to bind current ray/sphere/result buffers before each launch.
@@ -1911,6 +1922,20 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
                               1,
                               1));
       CUDA_CHECK(cudaEventRecord(launch_stop, impl->stream));
+      if (envFlag("RT_DEBUG_LAUNCH")) {
+        // Debug aid: per-launch timing with the BVH action that preceded it.
+        CUDA_CHECK(cudaEventSynchronize(launch_stop));
+        float dbg_ms = 0.0f;
+        CUDA_CHECK(cudaEventElapsedTime(&dbg_ms, launch_start, launch_stop));
+        std::cerr << "[RTDBG] gate=" << current_gate_idx
+                  << " bvh=" << (refresh_gas ? (impl->gas_last_update ? "refit" : "rebuild") : "none")
+                  << " since_build(diag/cx/nnz1/rt)=" << impl->dbg_since_build_diag << "/"
+                  << impl->dbg_since_build_cx << "/" << impl->dbg_since_build_nnz1 << "/"
+                  << impl->dbg_since_build_rt
+                  << " prims=" << impl->state.sphere_size
+                  << " rays=" << rays
+                  << " launch_ms=" << dbg_ms << std::endl;
+      }
       if (sync_after_launch) {
         CUDA_CHECK(cudaEventSynchronize(launch_stop));
         float ms = 0.0f;
@@ -2060,10 +2085,6 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
     if (!force_full && row_nnz_limit > 0 && running_max_row_nnz >= row_nnz_limit) {
       effective_max_gates = 1;
     }
-    const bool overlap_prep_with_compute = false;
-    if (effective_max_gates > 1 && overlap_prep_with_compute) {
-      launch_gate_generation(1, 1);
-    }
 
     for (size_t g = 1; g < effective_max_gates; ++g) {
       current_gate_idx = g;
@@ -2077,19 +2098,13 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
           impl->nnz1_special && gateHasOneRayPerRow(gates[g]);
       const auto raygen_start = std::chrono::high_resolution_clock::now();
       const int curr_slot = static_cast<int>(g & 1ULL);
-      const int next_slot = curr_slot ^ 1;
       bool use_gate_cull = false;
       bool use_procedural_raygen = true;
       int procedural_mode = 0;
       int gate_nnz = 0;
       if (!is_diag && !is_nnz1_gate) {
-        if (!overlap_prep_with_compute) {
-          launch_gate_generation(g, curr_slot);
-        }
+        launch_gate_generation(g, curr_slot);
         CUDA_CHECK(cudaEventSynchronize(gate_ready[curr_slot]));
-        if (overlap_prep_with_compute && g + 1 < effective_max_gates) {
-          launch_gate_generation(g + 1, next_slot);
-        }
         use_gate_cull = h_gate_use_cull[curr_slot];
         use_procedural_raygen = !use_gate_cull;
         procedural_mode = use_procedural_raygen
@@ -2498,6 +2513,28 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
       } // else is_diag
 
       const auto loop_tail_start = std::chrono::high_resolution_clock::now();
+      const auto& cur_gate = gates[g];
+      const bool is_controlled_x =
+          cur_gate.control_count >= 1 && cur_gate.target_count == 1 && cur_gate.matrix_dim == 2 &&
+          cur_gate.matrix[0].x == 0 && cur_gate.matrix[0].y == 0 &&
+          cur_gate.matrix[1].x == 1 && cur_gate.matrix[1].y == 0 &&
+          cur_gate.matrix[2].x == 1 && cur_gate.matrix[2].y == 0 &&
+          cur_gate.matrix[3].x == 0 && cur_gate.matrix[3].y == 0;
+      const bool is_sx =
+          cur_gate.target_count == 1 && cur_gate.matrix_dim == 2 &&
+          cur_gate.matrix[0].x == 0.5 && cur_gate.matrix[0].y == 0.5 &&
+          cur_gate.matrix[1].x == 0.5 && cur_gate.matrix[1].y == -0.5 &&
+          cur_gate.matrix[2].x == 0.5 && cur_gate.matrix[2].y == -0.5 &&
+          cur_gate.matrix[3].x == 0.5 && cur_gate.matrix[3].y == 0.5;
+      if (is_controlled_x || is_sx) {
+        // CX / SX applied: primitive positions/order change, so the next BVH
+        // refresh in this block must rebuild instead of refit.
+        impl->gas_force_rebuild = true;
+      }
+      if (is_diag) ++impl->dbg_since_build_diag;
+      else if (is_controlled_x) ++impl->dbg_since_build_cx;
+      else if (is_nnz1_gate) ++impl->dbg_since_build_nnz1;
+      else ++impl->dbg_since_build_rt;
 
       std::swap(d_M_rows, d_N_rows);
       std::swap(d_M_cols, d_N_cols);
@@ -2595,7 +2632,6 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
     impl->state.primitiveCols = d_M_cols;
     impl->state.sphere_size = M_nnz;
     impl->state.m_result_dim = make_int2(static_cast<int>(nDim), static_cast<int>(nDim));
-    impl->precomputed_result = true;
     finalize_pending_launch();
 
     impl->state.d_ray_vals = nullptr;
@@ -2612,7 +2648,6 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
       last_stats.compact_ms = total_compact_ms;
       last_stats.overhead_ms = total_overhead_ms;
       last_stats.cleanup_ms = total_cleanup_ms;
-      last_stats.compute_ms = total_launch_ms;
       last_stats.bvh_rebuild_count = total_bvh_rebuild_count;
       last_stats.bvh_update_count = total_bvh_update_count;
       last_stats.bvh_skip_count = total_bvh_skip_count;
@@ -2623,21 +2658,6 @@ bool RTSpMSpMEngine::prepareGeometryFromGates(const qc::GatePrimitive* gates,
     impl->resetGeometryState();
     return false;
   }
-}
-
-// Legacy entry is intentionally minimal in SPMSPM mode because Stage-1 precomputes results above.
-bool RTSpMSpMEngine::launchRTMultiply() {
-  if (!available || !impl) {
-    return false;
-  }
-  if (impl->num_rays == 0) {
-    return false;
-  }
-  if (impl->precomputed_result) {
-    return true;
-  }
-  // In current SPMSPM flow, result is already prepared in prepareGeometryFromGates().
-  return false;
 }
 
 // Convert final fused COO result on device into ELL buffers for Stage-2 simulation.
@@ -2653,7 +2673,6 @@ bool RTSpMSpMEngine::collectResultToELL(bqsim_rt::Complex* values,
   }
 
   try {
-    auto ell_start = std::chrono::high_resolution_clock::now();
     CUDA_CHECK(cudaMemsetAsync(values,
                                0,
                                sizeof(bqsim_rt::Complex) * nDim * num_non_zeros,
@@ -2680,10 +2699,6 @@ bool RTSpMSpMEngine::collectResultToELL(bqsim_rt::Complex* values,
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaStreamSynchronize(impl->stream));
 
-    auto ell_stop = std::chrono::high_resolution_clock::now();
-    if (envFlagDefaultTrue("BQSIM_ENABLE_BREAKDOWN")) {
-      last_stats.ell_ms = std::chrono::duration<double, std::milli>(ell_stop - ell_start).count();
-    }
     return true;
   } catch (const std::exception&) {
     return false;
@@ -2715,13 +2730,6 @@ void RTSpMSpMEngine::setDebugContext(const std::string& circuit_name, std::size_
   }
   impl->debug_circuit_name = circuit_name;
   impl->debug_block_start_gate = block_start_gate;
-}
-
-const char* RTSpMSpMEngine::primitiveTypeName() const {
-  if (!impl) {
-    return "triangle";
-  }
-  return impl->primitive_type == RTPrimitiveType::Sphere ? "sphere" : "triangle";
 }
 
 std::size_t RTSpMSpMEngine::lastFusedGateCount() const {

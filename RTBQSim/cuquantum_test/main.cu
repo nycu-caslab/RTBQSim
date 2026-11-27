@@ -8,6 +8,20 @@
 #include <cstdio>
 #include <iomanip>
 
+// Gate definitions injected before the first qreg so that qpp can parse gates it
+// does not know natively. Every definition decomposes into gates that
+// QCircuit::extract_info() handles (single-qubit gates and cx), and each one is an
+// exact decomposition (no global-phase difference w.r.t. Qiskit's definitions).
+static const char* kInjectedGateDefs =
+    // RZZ(theta) = CX . (I x RZ(theta)) . CX
+    "gate rzz(lambda) a,b { cx a,b; rz(lambda) b; cx a,b; }\n"
+    // CP(lambda) (controlled phase)
+    "gate cp(lambda) a,b { u1(lambda/2) a; cx a,b; u1(-lambda/2) b; cx a,b; u1(lambda/2) b; }\n"
+    // RXX(theta) = (H x H) . RZZ(theta) . (H x H)
+    "gate rxx(theta) a,b { h a; h b; cx a,b; rz(theta) b; cx a,b; h a; h b; }\n"
+    // SX = H . S . H
+    "gate sx a { h a; s a; h a; }\n";
+
 std::string preprocess_qasm_file(const std::string &qasm_path) {
   std::ifstream src(qasm_path);
   if (!src) {
@@ -26,15 +40,13 @@ std::string preprocess_qasm_file(const std::string &qasm_path) {
   std::string line;
   while (std::getline(src, line)) {
     if (!inserted && line.find("qreg") != std::string::npos) {
-      dst << "gate rzz(lambda) a,b { cx a,b; u1(lambda) b; cx a,b; }\n";
-      dst << "gate cp(lambda) a,b { u1(lambda/2) a; cx a,b; u1(-lambda/2) b; cx a,b; u1(lambda/2) b; }\n";
+      dst << kInjectedGateDefs;
       inserted = true;
     }
     dst << line << "\n";
   }
   if (!inserted) {
-    dst << "gate rzz(lambda) a,b { cx a,b; u1(lambda) b; cx a,b; }\n";
-    dst << "gate cp(lambda) a,b { u1(lambda/2) a; cx a,b; u1(-lambda/2) b; cx a,b; u1(lambda/2) b; }\n";
+    dst << kInjectedGateDefs;
   }
   dst.close();
   return tmp_path;
@@ -42,7 +54,7 @@ std::string preprocess_qasm_file(const std::string &qasm_path) {
 
 void extract_fused_gate(
   std::vector<cuDoubleComplex *> &mat_vec,
-  std::vector<int> &ctrl_vec,
+  std::vector<std::vector<int>> &ctrl_vec,
   std::vector<std::vector<int>> &target_vec,
   std::string fused_gate_path
 ) {
@@ -55,7 +67,7 @@ void extract_fused_gate(
   inFile >> gate_num;
   for (int i = 0; i < gate_num; i++)
   {
-    ctrl_vec.push_back(-1);
+    ctrl_vec.push_back({});
     int tgt_num;
     
     inFile >> tgt_num;
@@ -104,7 +116,7 @@ int main(int argc, char** argv) {
   // int n_qubit;
   if (!fused_gate) {
     std::vector<qpp::QCircuit::double2 *> mat_vec;
-    std::vector<int> ctrl_vec;
+    std::vector<std::vector<int>> ctrl_vec;
     std::vector<std::vector<int>> target_vec;
     std::vector<int> _target_vec;
     const std::string raw_qasm = "../../circuits/" + circ_name + "_n" + std::to_string(n_qubit) + ".qasm";
@@ -143,7 +155,7 @@ int main(int argc, char** argv) {
   }
   else {
     std::vector<cuDoubleComplex *> mat_vec;
-    std::vector<int> ctrl_vec;
+    std::vector<std::vector<int>> ctrl_vec;
     std::vector<std::vector<int>> target_vec;
     std::string fused_gate_path = "";
     if (fused_gate == 1)

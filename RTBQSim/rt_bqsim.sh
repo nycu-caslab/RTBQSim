@@ -17,7 +17,7 @@ BUILD_DIR="${ROOT_DIR}/build-rt"
 : "${RT_ENABLE_GATE_FUSION:=1}" # do gate fusion，1: enable Stage-1 gate fusion, 0: bypass fusion and directly pack primitive gates into Stage-2 ELL inputs.
 : "${RT_USE_DAG_FUSION:=1}" # use DAG to do gate fusion planning 1: use DAG/dependency-graph gate fusion planning; 0: use sequential gate fusion with the same row-NNZ limit.
 : "${RT_ELL_SORTING:=1}" # do ell sorting ， 1: lexicographically reorder fused ELL rows by access pattern before Stage-2 simulation.
-: "${RT_ENABLE_BREAKDOWN:=1}" # 1: print and collect Stage-1/Stage-2 breakdown timing for main benchmarks.
+: "${BQSIM_ENABLE_BREAKDOWN:=1}" # 1: print and collect Stage-1/Stage-2 breakdown timing for main benchmarks.
 : "${RT_DEBUG_INFO:=1}" # 1: keep per-benchmark debug logs and summarize suspicious fused blocks (ELL width > 4).
 
 ## == stage-1 traversal CSV dumps ==
@@ -33,7 +33,6 @@ export RT_DUMP_GATE_TRAVERSAL
 export RT_ENABLE_GATE_FUSION
 export RT_USE_DAG_FUSION
 export RT_ELL_SORTING
-export RT_ENABLE_BREAKDOWN
 export RT_DEBUG_INFO
 
 echo "[rt_bqsim.sh] Numeric precision: fp64 (fixed)"
@@ -83,30 +82,30 @@ cd "${BUILD_DIR}/apps"
 if [[ "${RT_ENABLE_GATE_FUSION}" != "1" ]]; then
   echo "[rt_bqsim.sh] Gate fusion disabled; using direct Stage-2 packing path."
 fi
-export BQSIM_ENABLE_BREAKDOWN="${RT_ENABLE_BREAKDOWN}"
+export BQSIM_ENABLE_BREAKDOWN
 
 
 # the harder testcases
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/tsp_n16.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/vqe_n12.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/vqe_n14.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/vqe_n16.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qv_n12.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qv_n14.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qaoa_n13.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qaoa_n15.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qft_n14.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qft_n16.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qft_n18.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/portfolio_vqe_n16.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/portfolio_vqe_n17.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/portfolio_vqe_n18.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/graph_state_n16.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/graph_state_n18.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/graph_state_n20.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qnn_n17.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qnn_n19.qasm --num_batch 50
-./RTBQSim --ps --pv --batch_size 32 --file ../../circuits/qnn_n21.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/tsp_n16.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/vqe_n12.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/vqe_n14.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/vqe_n16.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qv_n12.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qv_n14.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qaoa_n13.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qaoa_n15.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qft_n14.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qft_n16.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qft_n18.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/portfolio_vqe_n16.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/portfolio_vqe_n17.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/portfolio_vqe_n18.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/graph_state_n16.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/graph_state_n18.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/graph_state_n20.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qnn_n17.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qnn_n19.qasm --num_batch 50
+./RTBQSim --pv --batch_size 32 --file ../../circuits/qnn_n21.qasm --num_batch 50
 
 
 verify tsp 16

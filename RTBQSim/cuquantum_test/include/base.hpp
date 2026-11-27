@@ -22,7 +22,7 @@ protected:
   int batchSize;
   int n_batch;
   std::vector<cuDoubleComplex *> matrix_vec;
-  std::vector<int> ctrl_vec;
+  std::vector<std::vector<int>> ctrl_vec;
   std::vector<std::vector<int>> target_vec;
   cuDoubleComplex *input_arr;
   cuDoubleComplex *output_arr;
@@ -51,7 +51,7 @@ public:
     int _nSvSize,
     int _batchSize,
     std::vector<qpp::QCircuit::double2 *> _mat_vec,
-    std::vector<int> _ctrl_vec,
+    std::vector<std::vector<int>> _ctrl_vec,
     std::vector<std::vector<int>> _target_vec,
     int _n_batch
   );
@@ -60,7 +60,7 @@ public:
     int _nSvSize,
     int _batchSize,
     std::vector<cuDoubleComplex *> _mat_vec,
-    std::vector<int> _ctrl_vec,
+    std::vector<std::vector<int>> _ctrl_vec,
     std::vector<std::vector<int>> _target_vec,
     int _n_batch
   );
@@ -89,7 +89,7 @@ Base::Base(
   int _nSvSize,
   int _batchSize,
   std::vector<qpp::QCircuit::double2 *> _mat_vec,
-  std::vector<int> _ctrl_vec,
+  std::vector<std::vector<int>> _ctrl_vec,
   std::vector<std::vector<int>> _target_vec, 
   int _n_batch
 ) : n_qubit(_n_qubit), nSvSize(_nSvSize), batchSize(_batchSize), 
@@ -116,7 +116,7 @@ Base::Base(
   int _nSvSize,
   int _batchSize,
   std::vector<cuDoubleComplex *> _mat_vec,
-  std::vector<int> _ctrl_vec,
+  std::vector<std::vector<int>> _ctrl_vec,
   std::vector<std::vector<int>> _target_vec, 
   int _n_batch
 ) : n_qubit(_n_qubit), nSvSize(_nSvSize), batchSize(_batchSize), 

@@ -1595,7 +1595,7 @@ class QCircuit : public IDisplay, public IJSON {
 
     void extract_info(
       std::vector<double2 *> &mat_vec, 
-      std::vector<int> &ctrl_vec,
+      std::vector<std::vector<int>> &ctrl_vec,
       std::vector<int> &target_vec,
       int &n_qubit
     ) {
@@ -1632,7 +1632,7 @@ class QCircuit : public IDisplay, public IJSON {
           int num_target = 0;
           if (gate_step.target_.size() == 1) {
             target_vec.push_back((int)gate_step.target_[0]);
-            ctrl_vec.push_back(-1);
+            ctrl_vec.push_back({});
             for (size_t i = 0; i < 4; i++)
             {
               mat[i].x = eigen_mat(i/2, i%2).real();
@@ -1641,11 +1641,37 @@ class QCircuit : public IDisplay, public IJSON {
           }
           else if (gate_step.target_.size() == 2) {
             target_vec.push_back((int)gate_step.target_[1]);
-            ctrl_vec.push_back((int)gate_step.target_[0]);
+            ctrl_vec.push_back({(int)gate_step.target_[0]});
             for (size_t i = 0; i < 4; i++)
             {
               mat[i].x = eigen_mat((2+i/2), (2+i%2)).real();
               mat[i].y = eigen_mat((2+i/2), (2+i%2)).imag();
+            }
+          }
+          else if (gate_step.target_.size() >= 3) {
+            // Multi-controlled single-qubit gate (e.g. ccx): the first k-1 qubits are controls and the
+            // last one is the target, so the gate matrix is identity except its bottom-right 2x2 block.
+            const std::size_t k = gate_step.target_.size();
+            const idx dim = static_cast<idx>(1) << k;
+            for (idx r = 0; r < dim; ++r) {
+              for (idx c = 0; c < dim; ++c) {
+                if (r >= dim - 2 && c >= dim - 2) continue;
+                const cplx expect = (r == c) ? cplx{1, 0} : cplx{0, 0};
+                if (std::abs(eigen_mat(r, c) - expect) > 1e-12) {
+                  std::cerr << "[extract_info] " << k << "-qubit gate is not a multi-controlled "
+                            << "single-qubit gate; unsupported." << std::endl;
+                  std::exit(1);
+                }
+              }
+            }
+            std::vector<int> ctrls;
+            for (std::size_t q = 0; q + 1 < k; ++q) ctrls.push_back((int)gate_step.target_[q]);
+            target_vec.push_back((int)gate_step.target_[k - 1]);
+            ctrl_vec.push_back(ctrls);
+            for (size_t i = 0; i < 4; i++)
+            {
+              mat[i].x = eigen_mat((dim-2+i/2), (dim-2+i%2)).real();
+              mat[i].y = eigen_mat((dim-2+i/2), (dim-2+i%2)).imag();
             }
           }
           mat_vec.push_back(mat);
