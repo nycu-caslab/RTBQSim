@@ -150,6 +150,7 @@ def matrix_from_aer_gate(gate):
 
 
 def materialize_aer_fused_ops(circuit, device, fusion_threshold, fusion_max_qubit, max_parallel_threads):
+    import qiskit_aer  # noqa: F401  registers QuantumCircuit.save_statevector (Aer path only)
     prep = QuantumCircuit(circuit.num_qubits)
     fused_input = prep.compose(circuit)
     fused_input.save_statevector()

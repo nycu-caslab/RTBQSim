@@ -188,6 +188,52 @@ __global__ void run_fused_gate(
   __syncthreads();
 }
 
+// Same as run_fused_gate but rows are processed in their natural order (used when RT_ELL_SORTING=0):
+// block bid handles rows rows*bid .. rows*bid+rows-1 directly, so there is no row_order load and no
+// extra barrier per row (same structure as the BQSim Stage-3 kernel).
+__global__ void run_fused_gate_unsorted(
+  bqsim_rt::Complex *gates_val,
+  int *gates_indices,
+  int num_non_zero,
+  bqsim_rt::Complex *input_state,
+  bqsim_rt::Complex *output_state,
+  int batch_size,
+  int nDim
+) {
+  int rows = nDim / gridDim.x;
+  const int tid = threadIdx.x;
+  int bid = blockIdx.x;
+  extern __shared__ unsigned char shared_storage[];
+  int* shared_indices = reinterpret_cast<int*>(shared_storage);
+  const std::size_t index_bytes =
+      static_cast<std::size_t>(num_non_zero) * sizeof(int);
+  const std::size_t value_offset =
+      ((index_bytes + alignof(bqsim_rt::Complex) - 1) / alignof(bqsim_rt::Complex)) *
+      alignof(bqsim_rt::Complex);
+  bqsim_rt::Complex* shared_val =
+      reinterpret_cast<bqsim_rt::Complex*>(shared_storage + value_offset);
+
+  for (int i = 0; i < rows; i++) {
+    const int row_idx = rows * bid + i;
+    for (int idx = tid; idx < num_non_zero; idx += blockDim.x) {
+      const int offset = row_idx * num_non_zero + idx;
+      shared_indices[idx] = gates_indices[offset];
+      shared_val[idx] = gates_val[offset];
+    }
+    __syncthreads();
+
+    bqsim_rt::Complex result_value = bqsim_rt::make_complex(0.0f, 0.0f);
+    for (int j = 0; j < num_non_zero; j++) {
+      const bqsim_rt::Complex in32 = input_state[shared_indices[j] * batch_size + tid];
+      const bqsim_rt::Complex temp_value = bqsim_rt::cmul(in32, shared_val[j]);
+      result_value = bqsim_rt::cadd(result_value, temp_value);
+    }
+    __syncthreads();
+    output_state[row_idx * batch_size + tid] = result_value;
+  }
+  __syncthreads();
+}
+
 inline std::size_t fusedGateSharedBytes(int num_non_zero) {
   const std::size_t index_bytes =
       static_cast<std::size_t>(std::max(num_non_zero, 0)) * sizeof(int);
@@ -1057,7 +1103,11 @@ public:
                 const std::size_t row_order_bytes = static_cast<std::size_t>(nDim) * sizeof(int);
                 constexpr int kThreadsPerBlock = 256;
                 const int blocks = static_cast<int>((nDim + kThreadsPerBlock - 1) / kThreadsPerBlock);
-                if (cudaMalloc((void**)&fused_gate_row_order, row_order_bytes) != cudaSuccess) {
+                // RT_ELL_SORTING=0: no row-order buffer at all (nullptr); Stage 2 then launches
+                // run_fused_gate_unsorted, which has no row_order load / extra barrier per row.
+                const bool use_row_order = envFlagDefaultTrue("RT_ELL_SORTING");
+                if (use_row_order &&
+                    cudaMalloc((void**)&fused_gate_row_order, row_order_bytes) != cudaSuccess) {
                   if (fused_gate_row_order) {
                     checkCudaErrors(cudaFree(fused_gate_row_order));
                   }
@@ -1073,10 +1123,10 @@ public:
                   cleanup_spm();
                   return false;
                 }
-                init_identity_row_order<<<blocks, kThreadsPerBlock>>>(
-                    fused_gate_row_order, static_cast<int>(nDim));
-                checkCudaErrors(cudaGetLastError());
-                if (envFlagDefaultTrue("RT_ELL_SORTING")) {
+                if (use_row_order) {
+                  init_identity_row_order<<<blocks, kThreadsPerBlock>>>(
+                      fused_gate_row_order, static_cast<int>(nDim));
+                  checkCudaErrors(cudaGetLastError());
                   sortRowOrderByELLWidth(fused_gate_indices,
                                          fused_gate_row_order,
                                          static_cast<int>(nDim),
@@ -1368,16 +1418,28 @@ public:
                 const int output_buffer_idx =
                     (batch_id % 2) * 2 + ((batch_id / 2) * (fused_num_nonzero.size() + 1) + opNum + 1) % 2;
 
-                simulate_fused_gate.emplace_back(cudaflow.kernel(
-                  grid_size,
-                  block_size,
-                  fusedGateSharedBytes(fused_num_nonzero[opNum]),
-                  run_fused_gate,
-                  fused_gates_val_d[opNum], fused_gates_indices_d[opNum], fused_num_nonzero[opNum],
-                  fused_gates_row_order_d[opNum],
-                  d_batch[input_buffer_idx],
-                  d_batch[output_buffer_idx], batch_size, nDim
-                ).name("fused_gate_" + std::to_string(opNum)));
+                if (fused_gates_row_order_d[opNum]) {
+                  simulate_fused_gate.emplace_back(cudaflow.kernel(
+                    grid_size,
+                    block_size,
+                    fusedGateSharedBytes(fused_num_nonzero[opNum]),
+                    run_fused_gate,
+                    fused_gates_val_d[opNum], fused_gates_indices_d[opNum], fused_num_nonzero[opNum],
+                    fused_gates_row_order_d[opNum],
+                    d_batch[input_buffer_idx],
+                    d_batch[output_buffer_idx], batch_size, nDim
+                  ).name("fused_gate_" + std::to_string(opNum)));
+                } else {  // RT_ELL_SORTING=0: rows in natural order, no row_order indirection
+                  simulate_fused_gate.emplace_back(cudaflow.kernel(
+                    grid_size,
+                    block_size,
+                    fusedGateSharedBytes(fused_num_nonzero[opNum]),
+                    run_fused_gate_unsorted,
+                    fused_gates_val_d[opNum], fused_gates_indices_d[opNum], fused_num_nonzero[opNum],
+                    d_batch[input_buffer_idx],
+                    d_batch[output_buffer_idx], batch_size, nDim
+                  ).name("fused_gate_" + std::to_string(opNum)));
+                }
               }
 
               output_copies.emplace_back(cudaflow.copy(
